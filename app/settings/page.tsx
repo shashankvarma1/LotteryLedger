@@ -1,8 +1,11 @@
 'use client'
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from '@/lib/supabase'
+import { parseTicketSheets, diffTickets } from '@/lib/ticket-import'
+import type { ImportDiff } from '@/lib/ticket-import'
 
 type TV = { ticket_number: number; value: number; book_size: number }
+type ImportPreview = { fileName: string; diff: ImportDiff; problems: string[] }
 
 function InlineEdit({ value, prefix, onSave, onEnter, color }: {
   value: number
@@ -85,12 +88,17 @@ export default function SettingsPage() {
   const [newSize,    setNewSize]    = useState('100')
   const [adding,     setAdding]     = useState(false)
   const [search,     setSearch]     = useState('')
+  const [reading,    setReading]    = useState(false)
+  const [importing,  setImporting]  = useState(false)
+  const [importErr,  setImportErr]  = useState('')
+  const [preview,    setPreview]    = useState<ImportPreview | null>(null)
   const [lightMode,  setLightMode]  = useState(false)
   const [largeFonts, setLargeFonts] = useState(false)
 
   const valueCellRefs    = useRef<(HTMLDivElement | null)[]>([])
   const bookSizeCellRefs = useRef<(HTMLDivElement | null)[]>([])
   const redirected = useRef(false)
+  const fileRef    = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     const lm = localStorage.getItem('light_mode') === 'true'
@@ -194,6 +202,49 @@ export default function SettingsPage() {
     if (failed) { showFlash('⚠ Some tickets were not saved — check connection and try again', true); return }
     setShowSetup(false); setLastTicket(''); setDefaultVal(''); setDefaultSize('100')
     showFlash(`✓ ${last} tickets created`)
+  }
+
+  // Reads the file and shows what would change. Nothing is saved until confirmed.
+  async function handleFile(file: File) {
+    if (!storeId) return
+    setPreview(null); setImportErr(''); setReading(true)
+    try {
+      const { default: readXlsx } = await import('read-excel-file/browser')
+      const parsed = parseTicketSheets(await readXlsx(file))
+      if (!parsed) {
+        setImportErr('Could not find the columns. The file needs a header row with Ticket No, Ticket Value and Tickets/Book.')
+        return
+      }
+      if (parsed.tickets.length === 0) {
+        setImportErr(`No usable tickets in this file. ${parsed.problems[0] ?? 'There are no rows under the header.'}`)
+        return
+      }
+      // Compare with what is saved right now, not what this page loaded earlier.
+      const { data, error } = await supabase.from('ticket_values').select('*')
+        .eq('store_id', storeId).order('ticket_number')
+      if (error || !data) { setImportErr('Could not load current tickets — check connection and try again.'); return }
+      setTickets(data)
+      setPreview({ fileName: file.name, diff: diffTickets(data, parsed.tickets), problems: parsed.problems })
+    } catch {
+      setImportErr('Could not read this file. Make sure it is an Excel .xlsx file (not .xls or .csv).')
+    } finally {
+      setReading(false)
+    }
+  }
+
+  async function confirmImport() {
+    if (!preview || !ownerUserId || !storeId) return
+    const rows = [...preview.diff.added, ...preview.diff.changed.map(c => c.next)]
+      .map(t => ({ ...t, user_id: ownerUserId, store_id: storeId }))
+    setImporting(true)
+    // One request, so either every ticket is saved or none is.
+    const { error } = await supabase.from('ticket_values').upsert(rows)
+    if (error) { setImporting(false); showFlash(SAVE_FAILED, true); return }
+    const saved = new Map(rows.map(t => [t.ticket_number, { ticket_number: t.ticket_number, value: t.value, book_size: t.book_size }]))
+    setTickets(prev => [...prev.filter(t => !saved.has(t.ticket_number)), ...Array.from(saved.values())]
+      .sort((a, b) => a.ticket_number - b.ticket_number))
+    setImporting(false); setPreview(null)
+    showFlash(`✓ ${rows.length} ticket${rows.length > 1 ? 's' : ''} updated`)
   }
 
   async function addTicket() {
@@ -320,6 +371,74 @@ export default function SettingsPage() {
         )}
       </div>
 
+      {/* Import from Excel */}
+      <div style={{ margin: '12px 18px 0', background: 'var(--card)', border: '1px solid var(--line-dk)', borderRadius: 14, padding: '18px' }}>
+        <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4, color: 'var(--ink)' }}>Import from Excel</div>
+        <div style={{ fontSize: 12, color: 'var(--ink-faint)', marginBottom: 14, lineHeight: 1.6 }}>
+          Upload an .xlsx with columns Ticket No, Ticket Value and Tickets/Book. New values apply to today&apos;s session and later ones; past sessions keep their saved prices.
+        </div>
+        <input ref={fileRef} type="file" hidden
+          accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          onChange={e => {
+            const file = e.target.files?.[0]
+            e.target.value = '' // so the same file can be picked again after fixing it
+            if (file) handleFile(file)
+          }} />
+
+        {!preview && (
+          <button className="btn btn-gold" onClick={() => fileRef.current?.click()} disabled={reading}
+            style={{ width: '100%', padding: '12px', fontSize: 13 }}>
+            {reading ? 'Reading...' : 'Choose .xlsx File'}
+          </button>
+        )}
+        {importErr && <div role="alert" style={{ fontSize: 12, color: 'var(--rose)', marginTop: 12, lineHeight: 1.6 }}>{importErr}</div>}
+
+        {preview && (() => {
+          const { diff, problems, fileName } = preview
+          const count   = diff.added.length + diff.changed.length
+          const listBox = { maxHeight: 220, overflowY: 'auto' as const, fontFamily: 'var(--mono)', fontSize: 12, lineHeight: 1.9, padding: '8px 12px', marginTop: 10, background: 'var(--navy-mid)', borderRadius: 10 }
+          return (
+            <div>
+              <div style={{ fontSize: 12, color: 'var(--ink)', lineHeight: 1.7, overflowWrap: 'anywhere' }}>
+                <strong>{fileName}</strong><br />
+                {diff.changed.length} changed · {diff.added.length} new · {diff.unchanged} already the same
+                {diff.notInFile > 0 && <><br /><span style={{ color: 'var(--ink-faint)' }}>{diff.notInFile} not in the file — will stay as they are</span></>}
+              </div>
+              {count > 0 && (
+                <div style={{ ...listBox, color: 'var(--ink)' }}>
+                  {diff.changed.map(({ old, next }) => (
+                    <div key={next.ticket_number}>
+                      #{next.ticket_number}
+                      {Number(old.value) !== next.value && <> · ${Number(old.value).toFixed(2)} → <span style={{ color: 'var(--gold)' }}>${next.value.toFixed(2)}</span></>}
+                      {(old.book_size ?? 100) !== next.book_size && <> · {old.book_size ?? 100} → <span style={{ color: 'var(--sky)' }}>{next.book_size}/book</span></>}
+                    </div>
+                  ))}
+                  {diff.added.map(t => (
+                    <div key={t.ticket_number}>#{t.ticket_number} · NEW · ${t.value.toFixed(2)} · {t.book_size}/book</div>
+                  ))}
+                </div>
+              )}
+              {problems.length > 0 && (
+                <div style={{ ...listBox, color: 'var(--rose)' }}>
+                  <div>⚠ {problems.length} row{problems.length > 1 ? 's' : ''} will be skipped:</div>
+                  {problems.map(p => <div key={p}>{p}</div>)}
+                </div>
+              )}
+              <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+                <button className="btn btn-ghost" onClick={() => setPreview(null)} disabled={importing}
+                  style={{ flex: 1, padding: '12px', fontSize: 13 }}>{count > 0 ? 'Cancel' : 'Close'}</button>
+                {count > 0 && (
+                  <button className="btn btn-gold" onClick={confirmImport} disabled={importing}
+                    style={{ flex: 2, padding: '12px', fontSize: 13 }}>
+                    {importing ? 'Saving...' : `Update ${count} Ticket${count > 1 ? 's' : ''}`}
+                  </button>
+                )}
+              </div>
+            </div>
+          )
+        })()}
+      </div>
+
       {/* Add single ticket */}
       <div style={{ margin: '12px 18px 0', background: 'var(--card)', border: '1px solid var(--line-dk)', borderRadius: 14, padding: '18px' }}>
         <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4, color: 'var(--ink)' }}>Add / Update Ticket</div>
@@ -426,7 +545,7 @@ export default function SettingsPage() {
       {tickets.length === 0 && (
         <div className="empty" style={{ marginTop: 40 }}>
           — NO TICKETS YET —<br />
-          <span style={{ fontSize: 11, marginTop: 8, display: 'block' }}>Use Quick Setup above or add one by one</span>
+          <span style={{ fontSize: 11, marginTop: 8, display: 'block' }}>Import an Excel file, use Quick Setup, or add one by one</span>
         </div>
       )}
     </div>

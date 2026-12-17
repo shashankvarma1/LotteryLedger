@@ -178,7 +178,8 @@ export default function SettingsPage() {
     setLockSaving(false)
     if (error || !data || data.length === 0) {
       setPastLock(prevLock); setPastUsers(prevUsers)
-      showFlash(SAVE_FAILED, true)
+      // No error but nothing updated → the database refused (row-level security).
+      showFlash(error ? SAVE_FAILED : '⚠ Not allowed — run supabase-migration-past-lock-admin-update.sql', true)
       return
     }
     showFlash('✓ Saved')

@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from '@/lib/supabase'
 import { parseTicketSheets, diffTickets } from '@/lib/ticket-import'
+import { PAST_DAYS } from '@/lib/past-lock'
 import type { ImportDiff } from '@/lib/ticket-import'
 
 type TV = { ticket_number: number; value: number; book_size: number }
@@ -387,7 +388,7 @@ export default function SettingsPage() {
         <div style={{ margin: '12px 18px 0', background: 'var(--card)', border: '1px solid var(--line-dk)', borderRadius: 14, padding: '16px 18px' }}>
           <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4, color: 'var(--ink)' }}>🔒 Past Sessions Lock</div>
           <div style={{ fontSize: 11, color: 'var(--ink-faint)', marginBottom: 14, lineHeight: 1.6 }}>
-            When on, staff can only view sessions from previous days at {storeName}. Admins can always edit.
+            When on, staff can only view sessions from previous days at {storeName}. Unlocked staff can open the last {PAST_DAYS} days from the calendar on the home screen and edit them. Admins can always edit.
           </div>
           {!lockReady ? (
             <div style={{ fontSize: 12, color: 'var(--rose)', lineHeight: 1.6 }}>
@@ -399,7 +400,7 @@ export default function SettingsPage() {
                 <div>
                   <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink)' }}>Lock previous days</div>
                   <div style={{ fontSize: 11, color: 'var(--ink-faint)', marginTop: 2 }}>
-                    {pastLock ? 'On for this store' : 'Off — everyone can edit past days'}
+                    {pastLock ? 'On for this store' : `Off — everyone can edit the last ${PAST_DAYS} days`}
                   </div>
                 </div>
                 <Toggle on={pastLock} disabled={lockSaving} onClick={() => saveLock(!pastLock, pastUsers)} />
@@ -417,7 +418,7 @@ export default function SettingsPage() {
                         <div style={{ minWidth: 0 }}>
                           <div style={{ fontSize: 13, color: 'var(--ink)', overflowWrap: 'anywhere' }}>{u.display_name || u.email}</div>
                           <div style={{ fontSize: 11, color: allowed ? 'var(--emerald)' : 'var(--ink-faint)', marginTop: 2 }}>
-                            {allowed ? 'Can edit past days' : 'Locked'}
+                            {allowed ? `Can edit the last ${PAST_DAYS} days` : 'Locked'}
                           </div>
                         </div>
                         <Toggle on={allowed} disabled={lockSaving}

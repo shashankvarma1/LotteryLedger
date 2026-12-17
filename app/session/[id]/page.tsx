@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { supabase, SESSION_COLS } from '@/lib/supabase'
 import type { Session, Book, Correction, TicketValue } from '@/lib/supabase'
+import { PAST_DAYS, localDate, unlockedFor } from '@/lib/past-lock'
 import { n, calcSold, calcTotal, money, bookTotals, totalBeforeCb as calcBeforeCb, finalTotal as calcFinal, hasCloseOutData } from '@/lib/ledger'
 
 function esc(s: string) {
@@ -712,17 +713,18 @@ export default function SessionPage({ params }: { params: { id: string } }) {
   const [showReport, setShowReport] = useState(false)
   const [isOnline,   setIsOnline]   = useState(true)
   const [isAdmin,    setIsAdmin]    = useState(false)
-  const [canEditPast,setCanEditPast]= useState(false) // store lock is off, or this user is allowed (Settings)
+  const [canEditPast,setCanEditPast]= useState(false) // admin unlocked past days for this user (Settings)
   const [savingPdf,  setSavingPdf]  = useState(false)
   const [prevDay,    setPrevDay]    = useState<PrevDay | null>(null)
   const [askPrev,    setAskPrev]    = useState<PrevDay | null>(null)  // "fetch the last saved session?" prompt
   const redirected    = useRef(false)
 
-  // Past sessions are view-only for staff, unless an admin turned the store's lock
-  // off or allowed this user in Settings. Admins can always change them.
+  // Past sessions are view-only for staff, unless an admin unlocked them in Settings —
+  // and then only the last PAST_DAYS days. Admins can always change them.
   // (Fixing today's start can still auto-correct the previous day's end — see correctPrevEnd.)
   const isToday  = !!session && session.session_date === new Date().toLocaleDateString('en-CA')
-  const isLocked = !!session && !isToday && !isAdmin && !canEditPast
+  const inWindow = !!session && session.session_date >= localDate(-PAST_DAYS)
+  const isLocked = !!session && !isToday && !isAdmin && !(canEditPast && inWindow)
   const startCellRefs = useRef<(HTMLDivElement | null)[]>([])
   const endCellRefs   = useRef<(HTMLDivElement | null)[]>([])
 
@@ -770,7 +772,7 @@ export default function SessionPage({ params }: { params: { id: string } }) {
     ])
 
     setIsAdmin(profile?.role === 'admin')
-    setCanEditPast(!!lock && (lock.past_lock === false || (lock.past_edit_users ?? []).includes(auth.user.id)))
+    setCanEditPast(unlockedFor(lock, auth.user.id))
 
     if (bks) {
       const map: Record<number, Book> = {}
@@ -1110,7 +1112,7 @@ export default function SessionPage({ params }: { params: { id: string } }) {
 
       {isLocked && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 18px', background: 'rgba(240,165,0,0.06)', borderBottom: '1px solid var(--line-dk)', fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--gold)', letterSpacing: '.04em' }}>
-          🔒 This session is from a previous day — view only. Ask an admin to unlock past days in Settings.
+          🔒 This session is from a previous day — view only. {canEditPast ? `Only the last ${PAST_DAYS} days can be edited.` : 'Ask an admin to unlock past days in Settings.'}
         </div>
       )}
 

@@ -3,6 +3,7 @@ import { useState, useEffect, useRef } from 'react'
 import { supabase, SESSION_COLS } from '@/lib/supabase'
 import type { Session, Book, TicketValue } from '@/lib/supabase'
 import { bookTotals, ticketsForSession, finalTotal } from '@/lib/ledger'
+import { PAST_DAYS, localDate, unlockedFor } from '@/lib/past-lock'
 
 type SessionWithRevenue = Session & {
   computed_revenue: number
@@ -17,6 +18,8 @@ export default function HomePage() {
   const [userEmail,   setUserEmail]   = useState('')
   const [storeName,   setStoreName]   = useState('')
   const [storeId,     setStoreId]     = useState<string | null>(null)
+  const [canPickDay,  setCanPickDay]  = useState(false) // admin, or past days unlocked in Settings
+  const [pastDate,    setPastDate]    = useState(localDate(-1))
   const redirected = useRef(false)
   const today = new Date().toLocaleDateString('en-CA')
 
@@ -33,11 +36,16 @@ export default function HomePage() {
       setStoreId(sid); setStoreName(sname || 'Store')
 
       // One session per store per day, shared by all staff — so list by store, not by user.
-      const { data: sessionList } = await supabase
-        .from('sessions').select(SESSION_COLS)
-        .eq('store_id', sid)
-        .order('session_date', { ascending: false })
-        .order('created_at',   { ascending: true })
+      const [{ data: sessionList }, { data: profile }, { data: lock }] = await Promise.all([
+        supabase.from('sessions').select(SESSION_COLS)
+          .eq('store_id', sid)
+          .order('session_date', { ascending: false })
+          .order('created_at',   { ascending: true }),
+        supabase.from('profiles').select('role').eq('id', session.user.id).single(),
+        // Errors (e.g. migration not run yet) leave lock null → no past-day calendar for staff.
+        supabase.from('stores').select('past_lock, past_edit_users').eq('id', sid).single(),
+      ])
+      setCanPickDay(profile?.role === 'admin' || unlockedFor(lock, session.user.id))
 
       const list: Session[] = sessionList || []
 
@@ -84,8 +92,13 @@ export default function HomePage() {
     window.location.href = '/auth'
   }
 
-  async function create() {
+  // Opens the store's session for `date`, creating it if nobody has yet.
+  async function create(date: string = today) {
     if (!storeId || creating) return
+    if (date !== today && !(date >= localDate(-PAST_DAYS) && date < today)) {
+      setCreateError(`Pick a date within the last ${PAST_DAYS} days`)
+      return
+    }
     setCreating(true)
     setCreateError('')
 
@@ -93,11 +106,11 @@ export default function HomePage() {
       const { data: { session } } = await supabase.auth.getSession()
       if (!session) { window.location.href = '/auth'; return }
 
-      // Today's session for this store, whoever created it.
+      // That day's session for this store, whoever created it.
       const findToday = () => supabase
         .from('sessions').select('id')
         .eq('store_id', storeId)
-        .eq('session_date', today)
+        .eq('session_date', date)
         .order('created_at', { ascending: true })
         .limit(1).maybeSingle()
 
@@ -116,14 +129,14 @@ export default function HomePage() {
 
       const { data: newSession, error: insertErr } = await supabase
         .from('sessions').insert({
-          session_date:     today,
+          session_date:     date,
           price_per_ticket: 1,
           user_id:          session.user.id,
           store_id:         storeId,
           ticket_revenue:   0,
         }).select('id').single()
 
-      // Someone else created today's session at the same moment (blocked by the
+      // Someone else created that day's session at the same moment (blocked by the
       // unique index) — just open theirs.
       if (insertErr?.code === '23505') {
         const { data: theirs } = await findToday()
@@ -184,10 +197,29 @@ export default function HomePage() {
           Store: <span style={{ color: 'var(--ink-mid)', fontWeight: 500 }}>{storeName}</span>
         </p>
 
-        <button className="btn btn-gold" onClick={create} disabled={creating}
+        <button className="btn btn-gold" onClick={() => create()} disabled={creating}
           style={{ width: '100%', padding: '18px', fontSize: 16, borderRadius: 14 }}>
           {creating ? 'Opening...' : "Start Today's Ledger →"}
         </button>
+
+        {canPickDay && (
+          <div style={{ marginTop: 14, background: 'var(--card)', border: '1px solid var(--line-dk)', borderRadius: 14, padding: '14px 16px' }}>
+            <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--ink)', marginBottom: 4 }}>📅 Enter a Past Day</div>
+            <div style={{ fontSize: 11, color: 'var(--ink-faint)', marginBottom: 12, lineHeight: 1.5 }}>
+              Missed a day? Open or start the session for one of the last {PAST_DAYS} days.
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input type="date" value={pastDate}
+                min={localDate(-PAST_DAYS)} max={localDate(-1)}
+                onChange={e => setPastDate(e.target.value)}
+                className="field-input" style={{ flex: 1, colorScheme: 'dark light' }} />
+              <button className="btn btn-gold" onClick={() => create(pastDate)} disabled={creating || !pastDate}
+                style={{ padding: '10px 18px', flexShrink: 0 }}>
+                {creating ? '...' : 'Open →'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {createError && (
           <div style={{ marginTop: 12, padding: '12px 16px', background: 'var(--rose-lt)', border: '1px solid var(--rose)', borderRadius: 10, fontSize: 12, color: 'var(--rose)', fontFamily: 'var(--mono)' }}>

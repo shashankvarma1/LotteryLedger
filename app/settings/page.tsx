@@ -6,6 +6,7 @@ import type { ImportDiff } from '@/lib/ticket-import'
 
 type TV = { ticket_number: number; value: number; book_size: number }
 type ImportPreview = { fileName: string; diff: ImportDiff; problems: string[] }
+type StaffUser = { id: string; email: string; display_name: string | null; role: string }
 
 function InlineEdit({ value, prefix, onSave, onEnter, color }: {
   value: number
@@ -70,6 +71,15 @@ function InlineEdit({ value, prefix, onSave, onEnter, color }: {
   )
 }
 
+function Toggle({ on, onClick, disabled }: { on: boolean; onClick: () => void; disabled?: boolean }) {
+  return (
+    <button onClick={onClick} disabled={disabled} role="switch" aria-checked={on}
+      style={{ width: 48, height: 28, borderRadius: 100, border: 'none', cursor: disabled ? 'wait' : 'pointer', background: on ? 'var(--emerald)' : 'var(--line-dk)', position: 'relative', transition: 'background .2s', flexShrink: 0, opacity: disabled ? .6 : 1 }}>
+      <div style={{ width: 22, height: 22, borderRadius: '50%', background: '#fff', position: 'absolute', top: 3, left: on ? 23 : 3, transition: 'left .2s', boxShadow: '0 1px 4px rgba(0,0,0,0.3)' }} />
+    </button>
+  )
+}
+
 export default function SettingsPage() {
   const [tickets,    setTickets]    = useState<TV[]>([])
   const [loading,    setLoading]    = useState(true)
@@ -94,6 +104,13 @@ export default function SettingsPage() {
   const [preview,    setPreview]    = useState<ImportPreview | null>(null)
   const [lightMode,  setLightMode]  = useState(false)
   const [largeFonts, setLargeFonts] = useState(false)
+  // Past-day lock (admins only)
+  const [isAdmin,    setIsAdmin]    = useState(false)
+  const [lockReady,  setLockReady]  = useState(false) // false → columns missing (migration not run)
+  const [pastLock,   setPastLock]   = useState(true)
+  const [pastUsers,  setPastUsers]  = useState<string[]>([])
+  const [staff,      setStaff]      = useState<StaffUser[]>([])
+  const [lockSaving, setLockSaving] = useState(false)
 
   const valueCellRefs    = useRef<(HTMLDivElement | null)[]>([])
   const bookSizeCellRefs = useRef<(HTMLDivElement | null)[]>([])
@@ -129,8 +146,42 @@ export default function SettingsPage() {
         .eq('store_id', sid).order('ticket_number')
       setTickets(data || [])
       setLoading(false)
+
+      // Past-day lock settings — only admins see and change them.
+      const { data: prof } = await supabase.from('profiles').select('role').eq('id', session.user.id).single()
+      if (prof?.role !== 'admin') return
+      setIsAdmin(true)
+      const [{ data: lock, error: lockErr }, { data: acc }] = await Promise.all([
+        supabase.from('stores').select('past_lock, past_edit_users').eq('id', sid).single(),
+        supabase.from('store_access').select('user_id').eq('store_id', sid),
+      ])
+      if (lockErr || !lock) return
+      setPastLock(lock.past_lock !== false)
+      setPastUsers(lock.past_edit_users ?? [])
+      const ids = Array.from(new Set([ownerId, ...(acc || []).map((a: { user_id: string }) => a.user_id)]))
+      const { data: people } = await supabase.from('profiles')
+        .select('id, email, display_name, role').in('id', ids).order('email')
+      setStaff(people || [])
+      setLockReady(true)
     })
   }, [])
+
+  // Saves both lock fields together; reverts the screen if the save fails.
+  async function saveLock(nextLock: boolean, nextUsers: string[]) {
+    if (!storeId || lockSaving) return
+    const prevLock = pastLock, prevUsers = pastUsers
+    setPastLock(nextLock); setPastUsers(nextUsers); setLockSaving(true)
+    const { data, error } = await supabase.from('stores')
+      .update({ past_lock: nextLock, past_edit_users: nextUsers })
+      .eq('id', storeId).select('id')
+    setLockSaving(false)
+    if (error || !data || data.length === 0) {
+      setPastLock(prevLock); setPastUsers(prevUsers)
+      showFlash(SAVE_FAILED, true)
+      return
+    }
+    showFlash('✓ Saved')
+  }
 
   function toggleLightMode() {
     const next = !lightMode; setLightMode(next)
@@ -330,6 +381,56 @@ export default function SettingsPage() {
           </div>
         </div>
       </div>
+
+      {/* Past-day lock — admins only */}
+      {isAdmin && (
+        <div style={{ margin: '12px 18px 0', background: 'var(--card)', border: '1px solid var(--line-dk)', borderRadius: 14, padding: '16px 18px' }}>
+          <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4, color: 'var(--ink)' }}>🔒 Past Sessions Lock</div>
+          <div style={{ fontSize: 11, color: 'var(--ink-faint)', marginBottom: 14, lineHeight: 1.6 }}>
+            When on, staff can only view sessions from previous days at {storeName}. Admins can always edit.
+          </div>
+          {!lockReady ? (
+            <div style={{ fontSize: 12, color: 'var(--rose)', lineHeight: 1.6 }}>
+              Not available yet — run supabase-migration-past-lock.sql in the Supabase SQL Editor.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink)' }}>Lock previous days</div>
+                  <div style={{ fontSize: 11, color: 'var(--ink-faint)', marginTop: 2 }}>
+                    {pastLock ? 'On for this store' : 'Off — everyone can edit past days'}
+                  </div>
+                </div>
+                <Toggle on={pastLock} disabled={lockSaving} onClick={() => saveLock(!pastLock, pastUsers)} />
+              </div>
+
+              {pastLock && staff.filter(u => u.role !== 'admin').length > 0 && (
+                <div style={{ borderTop: '1px solid var(--line)', paddingTop: 12 }}>
+                  <div style={{ fontFamily: 'var(--mono)', fontSize: 9, letterSpacing: '.1em', textTransform: 'uppercase', color: 'var(--ink-faint)', marginBottom: 8 }}>
+                    Allowed to edit past days
+                  </div>
+                  {staff.filter(u => u.role !== 'admin').map(u => {
+                    const allowed = pastUsers.includes(u.id)
+                    return (
+                      <div key={u.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 0' }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 13, color: 'var(--ink)', overflowWrap: 'anywhere' }}>{u.display_name || u.email}</div>
+                          <div style={{ fontSize: 11, color: allowed ? 'var(--emerald)' : 'var(--ink-faint)', marginTop: 2 }}>
+                            {allowed ? 'Can edit past days' : 'Locked'}
+                          </div>
+                        </div>
+                        <Toggle on={allowed} disabled={lockSaving}
+                          onClick={() => saveLock(pastLock, allowed ? pastUsers.filter(id => id !== u.id) : [...pastUsers, u.id])} />
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Quick Setup */}
       <div style={{ margin: '12px 18px 0', background: 'var(--card)', border: '1px solid var(--line-dk)', borderRadius: 14, overflow: 'hidden' }}>

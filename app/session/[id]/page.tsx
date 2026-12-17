@@ -712,15 +712,17 @@ export default function SessionPage({ params }: { params: { id: string } }) {
   const [showReport, setShowReport] = useState(false)
   const [isOnline,   setIsOnline]   = useState(true)
   const [isAdmin,    setIsAdmin]    = useState(false)
+  const [canEditPast,setCanEditPast]= useState(false) // store lock is off, or this user is allowed (Settings)
   const [savingPdf,  setSavingPdf]  = useState(false)
   const [prevDay,    setPrevDay]    = useState<PrevDay | null>(null)
   const [askPrev,    setAskPrev]    = useState<PrevDay | null>(null)  // "fetch the last saved session?" prompt
   const redirected    = useRef(false)
 
-  // Past sessions are view-only for staff; only admins can change them.
+  // Past sessions are view-only for staff, unless an admin turned the store's lock
+  // off or allowed this user in Settings. Admins can always change them.
   // (Fixing today's start can still auto-correct the previous day's end — see correctPrevEnd.)
   const isToday  = !!session && session.session_date === new Date().toLocaleDateString('en-CA')
-  const isLocked = !!session && !isToday && !isAdmin
+  const isLocked = !!session && !isToday && !isAdmin && !canEditPast
   const startCellRefs = useRef<(HTMLDivElement | null)[]>([])
   const endCellRefs   = useRef<(HTMLDivElement | null)[]>([])
 
@@ -758,14 +760,17 @@ export default function SessionPage({ params }: { params: { id: string } }) {
     const sid = localStorage.getItem('selected_store_id')
     if (!sid) { window.location.href = '/stores'; return }
 
-    const [{ data: profile }, { data: sess }, { data: bks }, { data: tvs }] = await Promise.all([
+    const [{ data: profile }, { data: lock }, { data: sess }, { data: bks }, { data: tvs }] = await Promise.all([
       supabase.from('profiles').select('role').eq('id', auth.user.id).single(),
+      // Errors (e.g. migration not run yet) leave lock null → stays locked.
+      supabase.from('stores').select('past_lock, past_edit_users').eq('id', sid).single(),
       supabase.from('sessions').select(SESSION_COLS).eq('id', params.id).single(),
       supabase.from('books').select('*').eq('session_id', params.id).order('row_number'),
       supabase.from('ticket_values').select('*').eq('store_id', sid).order('ticket_number'),
     ])
 
     setIsAdmin(profile?.role === 'admin')
+    setCanEditPast(!!lock && (lock.past_lock === false || (lock.past_edit_users ?? []).includes(auth.user.id)))
 
     if (bks) {
       const map: Record<number, Book> = {}
@@ -1105,7 +1110,7 @@ export default function SessionPage({ params }: { params: { id: string } }) {
 
       {isLocked && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 18px', background: 'rgba(240,165,0,0.06)', borderBottom: '1px solid var(--line-dk)', fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--gold)', letterSpacing: '.04em' }}>
-          🔒 This session is from a previous day — view only. Only admins can edit past sessions.
+          🔒 This session is from a previous day — view only. Ask an admin to unlock past days in Settings.
         </div>
       )}
 
